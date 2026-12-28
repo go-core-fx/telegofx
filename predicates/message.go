@@ -25,6 +25,12 @@ func MessageWithUsersShared() th.Predicate {
 	}
 }
 
+func MessageWithPinnedMessage() th.Predicate {
+	return func(_ context.Context, update telego.Update) bool {
+		return update.Message != nil && update.Message.PinnedMessage != nil
+	}
+}
+
 func MessageWithReplyToMessage() th.Predicate {
 	return th.And(th.AnyMessageWithFrom(), messageWithReplyTo)
 }
