@@ -123,6 +123,130 @@ func TestMessageWithReplyToMessage(t *testing.T) {
 	}
 }
 
+// TestMessageWithPinnedMessage pins the whole truth table of the predicate: the
+// service message Telegram posts for a pin is a pin, and nothing else is.
+//
+// The pin case is the point. The service message carries no text, so a route
+// that answers replies would treat it as an empty answer; and when the pinned
+// message was itself a reply, the service message also carries
+// reply_to_message. Both properties are spelled into the fixture (plus an
+// inaccessible pinned message, where only the service message itself is
+// readable) so a future telego change cannot silently widen the predicate.
+func TestMessageWithPinnedMessage(t *testing.T) {
+	t.Parallel()
+
+	const pinUpdate = `{"update_id":1,"message":{"message_id":10,` +
+		`"from":{"id":42,"is_bot":false,"first_name":"Operator"},` +
+		`"chat":{"id":-100,"type":"supergroup"},"date":1700000000,` +
+		`"pinned_message":{"message_id":7,"from":{"id":43,"is_bot":false,"first_name":"Other"},` +
+		`"chat":{"id":-100,"type":"supergroup"},"date":1699990000,"text":"pinned text"},` +
+		`"reply_to_message":{"message_id":7,"from":{"id":43,"is_bot":false,"first_name":"Other"},` +
+		`"chat":{"id":-100,"type":"supergroup"},"date":1699990000,"text":"pinned text"}}}`
+
+	const inaccessiblePinUpdate = `{"update_id":2,"message":{"message_id":10,` +
+		`"from":{"id":42,"is_bot":false,"first_name":"Operator"},` +
+		`"chat":{"id":42,"type":"private"},"date":1700000000,` +
+		`"pinned_message":{"chat":{"id":42,"type":"private"},"message_id":7,"date":0}}}`
+
+	const replyUpdate = `{"update_id":3,"message":{"message_id":10,` +
+		`"from":{"id":42,"is_bot":false,"first_name":"Operator"},` +
+		`"chat":{"id":42,"type":"private"},"text":"answer",` +
+		`"reply_to_message":{"message_id":7,"chat":{"id":42,"type":"private"},` +
+		`"date":1700000000,"text":"forwarded"}}}`
+
+	const plainMessageUpdate = `{"update_id":4,"message":{"message_id":11,` +
+		`"from":{"id":42,"is_bot":false,"first_name":"Operator"},` +
+		`"chat":{"id":42,"type":"private"},"text":"hello"}}`
+
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{
+			name: "a pin service message is a pin",
+			raw:  pinUpdate,
+			want: true,
+		},
+		{
+			name: "a pin of an inaccessible message is still a pin",
+			raw:  inaccessiblePinUpdate,
+			want: true,
+		},
+		{
+			name: "an ordinary reply is not a pin",
+			raw:  replyUpdate,
+			want: false,
+		},
+		{
+			name: "a plain message is not a pin",
+			raw:  plainMessageUpdate,
+			want: false,
+		},
+		{
+			name: "an update without a message is not a pin",
+			raw:  `{"update_id":5}`,
+			want: false,
+		},
+		{
+			name: "an update carrying another payload is not a pin",
+			raw: `{"update_id":6,"callback_query":{"id":"cb1",` +
+				`"from":{"id":42,"is_bot":false,"first_name":"Operator"},` +
+				`"chat_instance":"ci1","data":"noop"}}`,
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			update := decodeUpdate(t, tt.raw)
+
+			got := predicates.MessageWithPinnedMessage()(context.Background(), update)
+			if got != tt.want {
+				t.Fatalf("MessageWithPinnedMessage() = %t, want %t for %s", got, tt.want, tt.raw)
+			}
+		})
+	}
+}
+
+// TestMessageWithPinnedMessageLeavesTheUpdateAlone asserts the predicate only
+// reads the update, like every other route predicate here. A router runs every
+// route against the same update, in registration order, so a predicate that
+// mutated what it was given would make one route's answer depend on the
+// routes before it.
+func TestMessageWithPinnedMessageLeavesTheUpdateAlone(t *testing.T) {
+	t.Parallel()
+
+	update := decodeUpdate(t, `{"update_id":1,"message":{"message_id":10,`+
+		`"from":{"id":42,"is_bot":false,"first_name":"Operator"},`+
+		`"chat":{"id":42,"type":"private"},"date":1700000000,`+
+		`"pinned_message":{"message_id":7,"chat":{"id":42,"type":"private"},`+
+		`"date":1699990000,"text":"pinned"}}}`)
+
+	predicate := predicates.MessageWithPinnedMessage()
+
+	first := predicate(context.Background(), update)
+	second := predicate(context.Background(), update)
+
+	if first != second {
+		t.Fatalf("predicate returned %t then %t on the same update, want a stable answer", first, second)
+	}
+
+	if !first {
+		t.Fatal("predicate = false, want true for a pin service message")
+	}
+
+	if update.Message == nil || update.Message.PinnedMessage == nil {
+		t.Fatal("predicate changed the update: message or pinned message went missing")
+	}
+
+	if got := update.Message.PinnedMessage.GetMessageID(); got != 7 {
+		t.Fatalf("predicate changed the update: pinned message id = %d, want 7", got)
+	}
+}
+
 // TestMessageWithReplyToMessageLeavesTheUpdateAlone asserts the predicate only
 // reads the update. A router runs every route against the same update, in
 // registration order, so a predicate that mutated what it was given would make
